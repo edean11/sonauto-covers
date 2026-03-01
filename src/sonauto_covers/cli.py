@@ -256,7 +256,7 @@ def go(output: str, concurrency: int) -> None:
     playlist_choices = [
         {"name": f"{p.name} ({p.track_count} tracks)", "value": p} for p in playlists
     ]
-    selected = inquirer.select(  # pyright: ignore[reportPrivateImportUsage]
+    selected = inquirer.fuzzy(  # pyright: ignore[reportPrivateImportUsage]
         message="Select a playlist:",
         choices=playlist_choices,
     ).execute()
