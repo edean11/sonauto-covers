@@ -1,0 +1,18 @@
+.env
+__pycache__/
+*.pyc
+dist/
+*.egg-info/
+.venv/
+output/
+*.mp3
+
+# Dark Factory temporary files
+.df
+
+# Spotify OAuth cache
+.cache
+
+# Claude Code local settings / memory (keep .claude/commands/)
+.claude/settings.local.json
+.claude/projects/

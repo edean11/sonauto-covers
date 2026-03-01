@@ -32,7 +32,11 @@ def build_cover_jobs(
 ) -> list[CoverJob]:
     jobs: list[CoverJob] = []
     for track in tracks:
-        prompt = f"{artist} cover of {track.name} by {', '.join(track.artists)}"
+        original = ", ".join(track.artists)
+        prompt = (
+            f"A full-length cover of '{track.name}' originally by {original}, "
+            f"performed in the distinctive style and voice of {artist}"
+        )
         filename = sanitize_filename(f"{artist} - {track.name}.mp3")
         jobs.append(
             CoverJob(
@@ -65,7 +69,11 @@ def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
     jobs: list[CoverJob] = []
     for i, track in enumerate(tracks):
         cover_artist = tracks[perm[i]].artists[0]
-        prompt = f"{cover_artist} cover of {track.name} by {', '.join(track.artists)}"
+        original = ", ".join(track.artists)
+        prompt = (
+            f"A full-length cover of '{track.name}' originally by {original}, "
+            f"performed in the distinctive style and voice of {cover_artist}"
+        )
         filename = sanitize_filename(f"{cover_artist} - {track.name}.mp3")
         jobs.append(
             CoverJob(

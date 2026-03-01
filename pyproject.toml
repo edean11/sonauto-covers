@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sonauto-covers"
+version = "0.1.0"
+description = "CLI tool to generate AI cover songs from Spotify playlists via Sonauto"
+requires-python = ">=3.11"
+dependencies = [
+    "click",
+    "spotipy",
+    "requests",
+    "python-dotenv",
+    "InquirerPy",
+]
+
+[project.scripts]
+sonauto-covers = "sonauto_covers.cli:main"
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.408",
+    "ruff>=0.15.4",
+]

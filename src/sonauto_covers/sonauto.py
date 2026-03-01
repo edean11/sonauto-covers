@@ -14,16 +14,27 @@ class SonautoClient:
 
     def generate(self, prompt: str) -> str:
         resp = self.session.post(
-            f"{self.base_url}/generations/v2",
-            json={"prompt": prompt, "tags": "cover"},
+            f"{self.base_url}/generations/v3",
+            json={
+                "prompt": prompt,
+                "prompt_strength": 2.0,
+                "output_format": "mp3",
+            },
         )
-        resp.raise_for_status()
+        if not resp.ok:
+            raise requests.HTTPError(
+                f"{resp.status_code} {resp.reason}: {resp.text}", response=resp
+            )
         return str(resp.json()["task_id"])
 
     def poll_status(self, task_id: str) -> str:
         resp = self.session.get(f"{self.base_url}/generations/status/{task_id}")
         resp.raise_for_status()
-        return str(resp.json()["status"])
+        data = resp.json()
+        # API returns a bare string (e.g. "PROMPT") or a dict with "status" key
+        if isinstance(data, str):
+            return data
+        return str(data["status"])
 
     def wait_for_completion(self, task_id: str, timeout: int = 300) -> str:
         deadline = time.monotonic() + timeout
@@ -42,7 +53,8 @@ class SonautoClient:
 
     def download(self, url: str, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        resp = self.session.get(url, stream=True)
+        # Use a plain request for CDN downloads (no auth header)
+        resp = requests.get(url, stream=True)
         resp.raise_for_status()
         with dest.open("wb") as f:
             for chunk in resp.iter_content(chunk_size=8192):
