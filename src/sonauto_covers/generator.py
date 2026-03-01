@@ -1,6 +1,8 @@
 import random
 import re
+import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,7 +103,11 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def _execute_job(
-    job: CoverJob, client: SonautoClient, output_dir: Path, label: str = ""
+    job: CoverJob,
+    client: SonautoClient,
+    output_dir: Path,
+    label: str = "",
+    log: Callable[[str], None] = print,
 ) -> JobResult:
     for attempt in range(_MAX_RETRIES + 1):
         try:
@@ -120,7 +126,7 @@ def _execute_job(
         except Exception as e:
             if attempt < _MAX_RETRIES and _is_retryable(e):
                 delay = _BACKOFF_DELAYS[attempt]
-                print(
+                log(
                     f"{label}Retry {attempt + 1}/{_MAX_RETRIES}: "
                     f"{job.output_filename} ({e})... waiting {delay}s"
                 )
@@ -132,6 +138,17 @@ def _execute_job(
 
 
 def run_jobs(
+    jobs: list[CoverJob],
+    client: SonautoClient,
+    output_dir: Path,
+    max_workers: int,
+) -> list[JobResult]:
+    if sys.stdout.isatty():
+        return _run_jobs_rich(jobs, client, output_dir, max_workers)
+    return _run_jobs_plain(jobs, client, output_dir, max_workers)
+
+
+def _run_jobs_plain(
     jobs: list[CoverJob],
     client: SonautoClient,
     output_dir: Path,
@@ -155,6 +172,83 @@ def run_jobs(
             else:
                 print(
                     f"[{n}/{total}] FAIL: {result.job.output_filename}: {result.error}"
+                )
+
+    return results
+
+
+def _run_jobs_rich(
+    jobs: list[CoverJob],
+    client: SonautoClient,
+    output_dir: Path,
+    max_workers: int,
+) -> list[JobResult]:
+    from rich.progress import (
+        BarColumn,
+        MofNCompleteColumn,
+        Progress,
+        SpinnerColumn,
+        TaskID,
+        TaskProgressColumn,
+        TextColumn,
+        TimeElapsedColumn,
+    )
+
+    total = len(jobs)
+    results: list[JobResult] = []
+
+    overall_progress = Progress(
+        SpinnerColumn(),
+        TextColumn("[bold blue]Generating"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TaskProgressColumn(),
+        TimeElapsedColumn(),
+    )
+    job_progress = Progress(
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+    )
+
+    from rich.console import Group
+    from rich.live import Live
+
+    group = Group(job_progress, overall_progress)
+    overall_task = overall_progress.add_task("overall", total=total)
+
+    with Live(group), ThreadPoolExecutor(max_workers=max_workers) as executor:
+        log = overall_progress.console.print
+
+        # Track per-job spinners so we can remove them on completion
+        job_task_ids: dict[str, TaskID] = {}
+
+        future_to_job = {}
+        for job in jobs:
+            spinner_id = job_progress.add_task(job.output_filename, total=None)
+            job_task_ids[job.output_filename] = spinner_id
+            future_to_job[
+                executor.submit(_execute_job, job, client, output_dir, "", log)
+            ] = job
+
+        n = 0
+        for future in as_completed(future_to_job):
+            n += 1
+            result = future.result()
+            results.append(result)
+
+            # Remove the per-job spinner
+            spinner_id = job_task_ids.pop(result.job.output_filename, None)
+            if spinner_id is not None:
+                job_progress.remove_task(spinner_id)
+
+            overall_progress.advance(overall_task)
+
+            if result.success:
+                log(f"[green]\\[{n}/{total}] OK:[/] {result.job.output_filename}")
+            else:
+                log(
+                    f"[red]\\[{n}/{total}] FAIL:[/] "
+                    f"{result.job.output_filename}: {result.error}"
                 )
 
     return results

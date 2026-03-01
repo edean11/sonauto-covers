@@ -13,6 +13,7 @@ dependencies = [
     "requests",
     "python-dotenv",
     "InquirerPy",
+    "rich",
 ]
 
 [project.scripts]
