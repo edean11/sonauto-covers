@@ -17,7 +17,6 @@ from .spotify import (
     CACHE_PATH,
     do_login,
     do_logout,
-    fetch_audio_features,
     get_playlist_tracks,
     get_user_playlists,
     is_logged_in,
@@ -99,12 +98,6 @@ def cover(
         config.spotify_client_id, config.spotify_client_secret, playlist_url
     )
     click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
-    fetch_audio_features(
-        config.spotify_client_id, config.spotify_client_secret, result.tracks
-    )
-    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
-    if instrumental_count:
-        click.echo(f"Detected {instrumental_count} instrumental track(s)")
     output_path = _build_output_path(output, result.name, "cover", artist)
     jobs = build_cover_jobs(result.tracks, artist, output_path)
 
@@ -143,12 +136,6 @@ def mashup(
         config.spotify_client_id, config.spotify_client_secret, playlist_url
     )
     click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
-    fetch_audio_features(
-        config.spotify_client_id, config.spotify_client_secret, result.tracks
-    )
-    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
-    if instrumental_count:
-        click.echo(f"Detected {instrumental_count} instrumental track(s)")
     output_path = _build_output_path(output, result.name, "mashup", None)
     jobs = build_mashup_jobs(result.tracks, output_path)
 
@@ -297,24 +284,17 @@ def go(output: str, concurrency: int) -> None:
         ).execute()
         artist = raw.strip()
 
-    # Step 5: Fetch tracks and detect instrumentals
+    # Step 5: Fetch tracks
     click.echo(f"\nFetching tracks from {selected.name}...")
     result = get_playlist_tracks(
         config.spotify_client_id, config.spotify_client_secret, selected.id
     )
     click.echo(f"Found {len(result.tracks)} tracks")
-    fetch_audio_features(
-        config.spotify_client_id, config.spotify_client_secret, result.tracks
-    )
-    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
-    if instrumental_count:
-        click.echo(f"Detected {instrumental_count} instrumental track(s)")
 
     # Step 6: Track inclusion checkbox
     track_choices = [
         {
-            "name": f"{'[I] ' if t.is_instrumental else ''}"
-            f"{t.name} — {', '.join(t.artists)}",
+            "name": f"{t.name} — {', '.join(t.artists)}",
             "value": i,
             "enabled": True,
         }
