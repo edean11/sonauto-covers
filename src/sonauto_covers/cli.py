@@ -3,7 +3,14 @@ from pathlib import Path
 import click
 
 from .config import CREDITS_PER_SONG, load_config
-from .generator import build_cover_jobs, build_mashup_jobs, run_jobs, sanitize_filename
+from .generator import (
+    CoverJob,
+    JobResult,
+    build_cover_jobs,
+    build_mashup_jobs,
+    run_jobs,
+    sanitize_filename,
+)
 from .playlist import write_m3u
 from .sonauto import SonautoClient
 from .spotify import (
@@ -28,6 +35,43 @@ def _build_output_path(
     else:
         subfolder = f"mashup_{ts}"
     return Path(base) / folder / subfolder
+
+
+def _run_with_retries(
+    jobs: list[CoverJob],
+    client: SonautoClient,
+    output_path: Path,
+    concurrency: int,
+    m3u_name: str,
+) -> list[JobResult]:
+    results = run_jobs(jobs, client, output_path, concurrency)
+
+    while True:
+        failed = [r for r in results if not r.success]
+        if not failed:
+            break
+
+        click.echo(f"\n{len(failed)} failed track(s):")
+        for r in failed:
+            click.echo(f"  - {r.job.output_filename}: {r.error}")
+
+        if not click.confirm(f"\nRetry {len(failed)} failed track(s)?", default=True):
+            break
+
+        retry_jobs = [r.job for r in failed]
+        retry_results = run_jobs(retry_jobs, client, output_path, concurrency)
+
+        result_map = {r.job.output_filename: r for r in results}
+        for r in retry_results:
+            result_map[r.job.output_filename] = r
+        results = list(result_map.values())
+
+    # Sort results back to original playlist order
+    job_order = {j.output_filename: i for i, j in enumerate(jobs)}
+    results.sort(key=lambda r: job_order.get(r.job.output_filename, 0))
+
+    write_m3u(results, output_path, m3u_name)
+    return results
 
 
 @click.group()
@@ -70,12 +114,9 @@ def cover(
         click.echo(f"Warning: insufficient credits ({balance} < {needed})", err=True)
 
     output_path.mkdir(parents=True, exist_ok=True)
-    results = run_jobs(jobs, client, output_path, concurrency)
-    playlist_file = write_m3u(results, output_path, "covers")
+    results = _run_with_retries(jobs, client, output_path, concurrency, "covers")
     successes = sum(1 for r in results if r.success)
     click.echo(f"Done. {successes}/{len(results)} songs generated.")
-    if playlist_file:
-        click.echo(f"Playlist: {playlist_file}")
 
 
 @main.command()
@@ -111,12 +152,47 @@ def mashup(
         click.echo(f"Warning: insufficient credits ({balance} < {needed})", err=True)
 
     output_path.mkdir(parents=True, exist_ok=True)
-    results = run_jobs(jobs, client, output_path, concurrency)
-    playlist_file = write_m3u(results, output_path, "mashup")
+    results = _run_with_retries(jobs, client, output_path, concurrency, "mashup")
     successes = sum(1 for r in results if r.success)
     click.echo(f"Done. {successes}/{len(results)} songs generated.")
-    if playlist_file:
-        click.echo(f"Playlist: {playlist_file}")
+
+
+@main.command()
+@click.argument("song")
+@click.argument("original_artist")
+@click.argument("cover_artist")
+@click.option("-o", "--output", default=".", help="Output directory")
+@click.option("--dry-run", is_flag=True, help="Show prompt without calling API")
+def one(
+    song: str,
+    original_artist: str,
+    cover_artist: str,
+    output: str,
+    dry_run: bool,
+) -> None:
+    """Generate a single cover song (no Spotify needed)."""
+    from .spotify import Track
+
+    track = Track(name=song, artists=[original_artist], album="")
+    output_path = Path(output)
+    jobs = build_cover_jobs([track], cover_artist, output_path)
+    job = jobs[0]
+
+    if dry_run:
+        click.echo(f"  {job.output_filename}: {job.prompt}")
+        return
+
+    config = load_config()
+    client = SonautoClient(config.sonauto_api_key)
+    balance = client.get_balance()
+    click.echo(f"Credits: {balance} available, {CREDITS_PER_SONG} needed")
+
+    output_path.mkdir(parents=True, exist_ok=True)
+    results = _run_with_retries(jobs, client, output_path, 1, "covers")
+    if results[0].success:
+        click.echo(f"Done: {output_path / job.output_filename}")
+    else:
+        click.echo(f"Failed: {results[0].error}", err=True)
 
 
 @main.command()
@@ -235,9 +311,6 @@ def go(output: str, concurrency: int) -> None:
 
     # Step 7: Execute
     output_path.mkdir(parents=True, exist_ok=True)
-    results = run_jobs(jobs, client, output_path, concurrency)
-    playlist_file = write_m3u(results, output_path, m3u_name)
+    results = _run_with_retries(jobs, client, output_path, concurrency, m3u_name)
     successes = sum(1 for r in results if r.success)
     click.echo(f"\nDone. {successes}/{len(results)} songs generated.")
-    if playlist_file:
-        click.echo(f"Playlist: {playlist_file}")

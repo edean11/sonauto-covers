@@ -1,11 +1,17 @@
 import random
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+import requests
+
 from .sonauto import SonautoClient
 from .spotify import Track
+
+_MAX_RETRIES = 2
+_BACKOFF_DELAYS = [10, 30]
 
 
 @dataclass
@@ -86,20 +92,43 @@ def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
     return jobs
 
 
-def _execute_job(job: CoverJob, client: SonautoClient, output_dir: Path) -> JobResult:
-    try:
-        task_id = client.generate(job.prompt)
-        status = client.wait_for_completion(task_id)
-        if status != "SUCCESS":
-            return JobResult(
-                job=job, success=False, error=f"Task ended with status: {status}"
-            )
-        url = client.get_result(task_id)
-        dest = output_dir / job.output_filename
-        client.download(url, dest)
-        return JobResult(job=job, success=True)
-    except Exception as e:
-        return JobResult(job=job, success=False, error=str(e))
+def _is_retryable(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, requests.ConnectionError)):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code >= 500
+    return False
+
+
+def _execute_job(
+    job: CoverJob, client: SonautoClient, output_dir: Path, label: str = ""
+) -> JobResult:
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            task_id = client.generate(job.prompt)
+            status = client.wait_for_completion(task_id)
+            if status != "SUCCESS":
+                return JobResult(
+                    job=job,
+                    success=False,
+                    error=f"Task ended with status: {status}",
+                )
+            url = client.get_result(task_id)
+            dest = output_dir / job.output_filename
+            client.download(url, dest)
+            return JobResult(job=job, success=True)
+        except Exception as e:
+            if attempt < _MAX_RETRIES and _is_retryable(e):
+                delay = _BACKOFF_DELAYS[attempt]
+                print(
+                    f"{label}Retry {attempt + 1}/{_MAX_RETRIES}: "
+                    f"{job.output_filename} ({e})... waiting {delay}s"
+                )
+                time.sleep(delay)
+                continue
+            return JobResult(job=job, success=False, error=str(e))
+    # Unreachable, but satisfies the type checker
+    return JobResult(job=job, success=False, error="max retries exceeded")
 
 
 def run_jobs(
@@ -113,7 +142,8 @@ def run_jobs(
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_job = {
-            executor.submit(_execute_job, job, client, output_dir): job for job in jobs
+            executor.submit(_execute_job, job, client, output_dir, f"[?/{total}] "): job
+            for job in jobs
         }
         n = 0
         for future in as_completed(future_to_job):
