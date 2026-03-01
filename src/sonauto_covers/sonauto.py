@@ -12,14 +12,17 @@ class SonautoClient:
         self.session = requests.Session()
         self.session.headers["Authorization"] = f"Bearer {api_key}"
 
-    def generate(self, prompt: str) -> str:
+    def generate(self, prompt: str, *, instrumental: bool = False) -> str:
+        payload: dict[str, object] = {
+            "prompt": prompt,
+            "prompt_strength": 2.0,
+            "output_format": "mp3",
+        }
+        if instrumental:
+            payload["instrumental"] = True
         resp = self.session.post(
             f"{self.base_url}/generations/v3",
-            json={
-                "prompt": prompt,
-                "prompt_strength": 2.0,
-                "output_format": "mp3",
-            },
+            json=payload,
         )
         if not resp.ok:
             raise requests.HTTPError(

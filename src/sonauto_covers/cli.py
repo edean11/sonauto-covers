@@ -17,6 +17,7 @@ from .spotify import (
     CACHE_PATH,
     do_login,
     do_logout,
+    fetch_audio_features,
     get_playlist_tracks,
     get_user_playlists,
     is_logged_in,
@@ -98,6 +99,12 @@ def cover(
         config.spotify_client_id, config.spotify_client_secret, playlist_url
     )
     click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
+    fetch_audio_features(
+        config.spotify_client_id, config.spotify_client_secret, result.tracks
+    )
+    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
+    if instrumental_count:
+        click.echo(f"Detected {instrumental_count} instrumental track(s)")
     output_path = _build_output_path(output, result.name, "cover", artist)
     jobs = build_cover_jobs(result.tracks, artist, output_path)
 
@@ -136,6 +143,12 @@ def mashup(
         config.spotify_client_id, config.spotify_client_secret, playlist_url
     )
     click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
+    fetch_audio_features(
+        config.spotify_client_id, config.spotify_client_secret, result.tracks
+    )
+    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
+    if instrumental_count:
+        click.echo(f"Detected {instrumental_count} instrumental track(s)")
     output_path = _build_output_path(output, result.name, "mashup", None)
     jobs = build_mashup_jobs(result.tracks, output_path)
 
@@ -163,17 +176,21 @@ def mashup(
 @click.argument("cover_artist")
 @click.option("-o", "--output", default=".", help="Output directory")
 @click.option("--dry-run", is_flag=True, help="Show prompt without calling API")
+@click.option("--instrumental", is_flag=True, help="Treat as instrumental track")
 def one(
     song: str,
     original_artist: str,
     cover_artist: str,
     output: str,
     dry_run: bool,
+    instrumental: bool,
 ) -> None:
     """Generate a single cover song (no Spotify needed)."""
     from .spotify import Track
 
-    track = Track(name=song, artists=[original_artist], album="")
+    track = Track(
+        name=song, artists=[original_artist], album="", is_instrumental=instrumental
+    )
     output_path = Path(output)
     jobs = build_cover_jobs([track], cover_artist, output_path)
     job = jobs[0]
@@ -280,23 +297,73 @@ def go(output: str, concurrency: int) -> None:
         ).execute()
         artist = raw.strip()
 
-    # Step 5: Fetch tracks and build jobs
+    # Step 5: Fetch tracks and detect instrumentals
     click.echo(f"\nFetching tracks from {selected.name}...")
     result = get_playlist_tracks(
         config.spotify_client_id, config.spotify_client_secret, selected.id
     )
     click.echo(f"Found {len(result.tracks)} tracks")
+    fetch_audio_features(
+        config.spotify_client_id, config.spotify_client_secret, result.tracks
+    )
+    instrumental_count = sum(1 for t in result.tracks if t.is_instrumental)
+    if instrumental_count:
+        click.echo(f"Detected {instrumental_count} instrumental track(s)")
+
+    # Step 6: Track inclusion checkbox
+    track_choices = [
+        {
+            "name": f"{'[I] ' if t.is_instrumental else ''}"
+            f"{t.name} — {', '.join(t.artists)}",
+            "value": i,
+            "enabled": True,
+        }
+        for i, t in enumerate(result.tracks)
+    ]
+    included_indices: list[int] = inquirer.checkbox(  # pyright: ignore[reportPrivateImportUsage]
+        message="Select tracks to include:",
+        choices=track_choices,
+    ).execute()
+
+    if not included_indices:
+        click.echo("No tracks selected. Cancelled.")
+        return
+
+    included_tracks = [result.tracks[i] for i in included_indices]
+
+    # Step 7: Instrumental toggle checkbox
+    instrumental_choices = [
+        {
+            "name": f"{t.name} — {', '.join(t.artists)}",
+            "value": i,
+            "enabled": t.is_instrumental,
+        }
+        for i, t in enumerate(included_tracks)
+    ]
+    instrumental_indices: list[int] = inquirer.checkbox(  # pyright: ignore[reportPrivateImportUsage]
+        message="Toggle instrumental tracks:",
+        choices=instrumental_choices,
+    ).execute()
+
+    instrumental_set = set(instrumental_indices)
+    for i, track in enumerate(included_tracks):
+        track.is_instrumental = i in instrumental_set
+
+    # Step 8: Build jobs
+    if mode == "mashup" and len(included_tracks) < 2:
+        click.echo("Need at least 2 tracks for mashup mode.", err=True)
+        return
 
     output_path = _build_output_path(output, selected.name, mode, artist)
     if mode == "cover":
         assert artist is not None
-        jobs = build_cover_jobs(result.tracks, artist, output_path)
+        jobs = build_cover_jobs(included_tracks, artist, output_path)
         m3u_name = "covers"
     else:
-        jobs = build_mashup_jobs(result.tracks, output_path)
+        jobs = build_mashup_jobs(included_tracks, output_path)
         m3u_name = "mashup"
 
-    # Step 6: Check credits and confirm
+    # Step 9: Check credits and confirm
     client = SonautoClient(config.sonauto_api_key)
     bal = client.get_balance()
     needed = len(jobs) * CREDITS_PER_SONG
@@ -309,7 +376,7 @@ def go(output: str, concurrency: int) -> None:
         click.echo("Cancelled.")
         return
 
-    # Step 7: Execute
+    # Step 10: Execute
     output_path.mkdir(parents=True, exist_ok=True)
     results = _run_with_retries(jobs, client, output_path, concurrency, m3u_name)
     successes = sum(1 for r in results if r.success)

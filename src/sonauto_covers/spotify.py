@@ -1,10 +1,12 @@
 import re
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import spotipy  # type: ignore[import-untyped]
 from spotipy.oauth2 import SpotifyOAuth  # type: ignore[import-untyped]
+from spotipy.oauth2 import SpotifyClientCredentials  # type: ignore[import-untyped]
 
 CACHE_PATH = Path(".cache")
 _REDIRECT_URI = "http://127.0.0.1:8888/callback"
@@ -16,6 +18,8 @@ class Track:
     name: str
     artists: list[str]
     album: str
+    id: str | None = field(default=None)
+    is_instrumental: bool = field(default=False)
 
 
 @dataclass
@@ -124,6 +128,7 @@ def _parse_items(results: dict[str, Any]) -> list[Track]:
                 name=track["name"],
                 artists=[a["name"] for a in track["artists"]],
                 album=track["album"]["name"],
+                id=track.get("id"),
             )
         )
     return tracks
@@ -157,3 +162,33 @@ def get_playlist_tracks(
         raw = sp._get(raw["next"])  # noqa: SLF001
         tracks += _parse_items(raw)
     return PlaylistResult(name=playlist_name, tracks=tracks)
+
+
+def fetch_audio_features(
+    client_id: str, client_secret: str, tracks: list[Track]
+) -> None:
+    """Batch-fetch audio features and set is_instrumental on tracks."""
+    tracks_with_ids = [t for t in tracks if t.id is not None]
+    if not tracks_with_ids:
+        return
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=DeprecationWarning)
+        sp = spotipy.Spotify(
+            client_credentials_manager=SpotifyClientCredentials(
+                client_id=client_id, client_secret=client_secret
+            )
+        )
+
+        for i in range(0, len(tracks_with_ids), 100):
+            batch = tracks_with_ids[i : i + 100]
+            ids = [t.id for t in batch if t.id is not None]
+            raw_results: Any = sp.audio_features(ids)
+            if raw_results is None:
+                continue
+            results: list[dict[str, Any] | None] = raw_results
+            for track, features in zip(batch, results):
+                if features is None:
+                    continue
+                if features.get("instrumentalness", 0.0) > 0.5:
+                    track.is_instrumental = True

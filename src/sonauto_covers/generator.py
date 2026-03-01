@@ -22,6 +22,7 @@ class CoverJob:
     cover_artist: str
     prompt: str
     output_filename: str
+    is_instrumental: bool = False
 
 
 @dataclass
@@ -41,10 +42,16 @@ def build_cover_jobs(
     jobs: list[CoverJob] = []
     for track in tracks:
         original = ", ".join(track.artists)
-        prompt = (
-            f"A full-length cover of '{track.name}' originally by {original}, "
-            f"performed in the distinctive style and voice of {artist}"
-        )
+        if track.is_instrumental:
+            prompt = (
+                f"A full-length instrumental cover of '{track.name}' originally by "
+                f"{original}, performed in the distinctive style of {artist}"
+            )
+        else:
+            prompt = (
+                f"A full-length cover of '{track.name}' originally by {original}, "
+                f"performed in the distinctive style and voice of {artist}"
+            )
         filename = sanitize_filename(f"{artist} - {track.name}.mp3")
         jobs.append(
             CoverJob(
@@ -52,6 +59,7 @@ def build_cover_jobs(
                 cover_artist=artist,
                 prompt=prompt,
                 output_filename=filename,
+                is_instrumental=track.is_instrumental,
             )
         )
     return jobs
@@ -78,10 +86,16 @@ def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
     for i, track in enumerate(tracks):
         cover_artist = tracks[perm[i]].artists[0]
         original = ", ".join(track.artists)
-        prompt = (
-            f"A full-length cover of '{track.name}' originally by {original}, "
-            f"performed in the distinctive style and voice of {cover_artist}"
-        )
+        if track.is_instrumental:
+            prompt = (
+                f"A full-length instrumental cover of '{track.name}' originally by "
+                f"{original}, performed in the distinctive style of {cover_artist}"
+            )
+        else:
+            prompt = (
+                f"A full-length cover of '{track.name}' originally by {original}, "
+                f"performed in the distinctive style and voice of {cover_artist}"
+            )
         filename = sanitize_filename(f"{cover_artist} - {track.name}.mp3")
         jobs.append(
             CoverJob(
@@ -89,6 +103,7 @@ def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
                 cover_artist=cover_artist,
                 prompt=prompt,
                 output_filename=filename,
+                is_instrumental=track.is_instrumental,
             )
         )
     return jobs
@@ -111,7 +126,7 @@ def _execute_job(
 ) -> JobResult:
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            task_id = client.generate(job.prompt)
+            task_id = client.generate(job.prompt, instrumental=job.is_instrumental)
             status = client.wait_for_completion(task_id)
             if status != "SUCCESS":
                 return JobResult(
