@@ -51,4 +51,4 @@ class SonautoClient:
     def get_balance(self) -> int:
         resp = self.session.get(f"{self.base_url}/credits/balance")
         resp.raise_for_status()
-        return int(resp.json()["credits"])
+        return int(resp.json()["num_credits"])

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import spotipy  # type: ignore[import-untyped]
-from spotipy.oauth2 import SpotifyClientCredentials  # type: ignore[import-untyped]
+from spotipy.oauth2 import SpotifyOAuth  # type: ignore[import-untyped]
 
 
 @dataclass
@@ -29,32 +29,49 @@ def extract_playlist_id(url_or_uri: str) -> str:
     raise ValueError(f"Unrecognized playlist ID format: {url_or_uri}")
 
 
+def _parse_items(results: dict[str, Any]) -> list[Track]:
+    """Parse tracks from a playlist items response page."""
+    tracks: list[Track] = []
+    for item in results.get("items", []):
+        if item.get("is_local"):
+            continue
+        # Feb 2026 API: nested key is "item"; fall back to "track" for compat
+        track = item.get("item") or item.get("track")
+        if track is None:
+            continue
+        tracks.append(
+            Track(
+                name=track["name"],
+                artists=[a["name"] for a in track["artists"]],
+                album=track["album"]["name"],
+            )
+        )
+    return tracks
+
+
 def get_playlist_tracks(
     client_id: str, client_secret: str, playlist_url: str
 ) -> list[Track]:
     playlist_id = extract_playlist_id(playlist_url)
     sp = spotipy.Spotify(
-        auth_manager=SpotifyClientCredentials(
-            client_id=client_id, client_secret=client_secret
+        auth_manager=SpotifyOAuth(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri="http://127.0.0.1:8888/callback",
+            scope="playlist-read-private",
+            open_browser=True,
         )
     )
-    results: Any = sp.playlist_items(playlist_id, additional_types=["track"])
-    tracks: list[Track] = []
-    while True:
-        for item in results["items"]:
-            if item.get("is_local"):
-                continue
-            track = item.get("track")
-            if track is None:
-                continue
-            tracks.append(
-                Track(
-                    name=track["name"],
-                    artists=[a["name"] for a in track["artists"]],
-                    album=track["album"]["name"],
-                )
-            )
-        if results["next"] is None:
-            break
-        results = sp.next(results)
+
+    # Feb 2026 API: /playlists/{id}/tracks removed, use /items instead.
+    # spotipy doesn't support the new endpoint yet, so use raw requests.
+    raw: Any = sp._get(  # noqa: SLF001
+        f"playlists/{playlist_id}/items",
+        limit=100,
+        additional_types="track",
+    )
+    tracks = _parse_items(raw)
+    while raw.get("next"):
+        raw = sp._get(raw["next"])  # noqa: SLF001
+        tracks += _parse_items(raw)
     return tracks
