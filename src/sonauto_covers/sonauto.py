@@ -1,0 +1,54 @@
+import time
+from pathlib import Path
+
+import requests
+
+from .config import POLL_INTERVAL, SONAUTO_BASE_URL
+
+
+class SonautoClient:
+    def __init__(self, api_key: str) -> None:
+        self.base_url = SONAUTO_BASE_URL
+        self.session = requests.Session()
+        self.session.headers["Authorization"] = f"Bearer {api_key}"
+
+    def generate(self, prompt: str) -> str:
+        resp = self.session.post(
+            f"{self.base_url}/generations/v2",
+            json={"prompt": prompt, "tags": "cover"},
+        )
+        resp.raise_for_status()
+        return str(resp.json()["task_id"])
+
+    def poll_status(self, task_id: str) -> str:
+        resp = self.session.get(f"{self.base_url}/generations/status/{task_id}")
+        resp.raise_for_status()
+        return str(resp.json()["status"])
+
+    def wait_for_completion(self, task_id: str, timeout: int = 300) -> str:
+        deadline = time.monotonic() + timeout
+        while True:
+            status = self.poll_status(task_id)
+            if status in ("SUCCESS", "FAILURE"):
+                return status
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Task {task_id} timed out after {timeout}s")
+            time.sleep(POLL_INTERVAL)
+
+    def get_result(self, task_id: str) -> str:
+        resp = self.session.get(f"{self.base_url}/generations/{task_id}")
+        resp.raise_for_status()
+        return str(resp.json()["song_paths"][0])
+
+    def download(self, url: str, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        resp = self.session.get(url, stream=True)
+        resp.raise_for_status()
+        with dest.open("wb") as f:
+            for chunk in resp.iter_content(chunk_size=8192):
+                f.write(chunk)
+
+    def get_balance(self) -> int:
+        resp = self.session.get(f"{self.base_url}/credits/balance")
+        resp.raise_for_status()
+        return int(resp.json()["credits"])
