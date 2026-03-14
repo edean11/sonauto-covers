@@ -6,6 +6,7 @@ from .config import CREDITS_PER_SONG, load_config
 from .generator import (
     CoverJob,
     JobResult,
+    build_artist_cover_jobs,
     build_cover_jobs,
     build_mashup_jobs,
     run_jobs,
@@ -32,6 +33,8 @@ def _build_output_path(
     folder = sanitize_filename(playlist_name)
     if mode == "cover" and artist:
         subfolder = sanitize_filename(f"cover_{artist}_{ts}")
+    elif mode == "artist-cover":
+        subfolder = f"artist_cover_{ts}"
     else:
         subfolder = f"mashup_{ts}"
     return Path(base) / folder / subfolder
@@ -157,6 +160,51 @@ def mashup(
     click.echo(f"Done. {successes}/{len(results)} songs generated.")
 
 
+@main.command(name="artist-cover")
+@click.argument("playlist_url")
+@click.argument("artists", nargs=-1, required=True)
+@click.option("-o", "--output", default="output", help="Output directory")
+@click.option("-c", "--concurrency", default=3, help="Max concurrent generations")
+@click.option("--dry-run", is_flag=True, help="Show prompts without calling API")
+def artist_cover(
+    playlist_url: str,
+    artists: tuple[str, ...],
+    output: str,
+    concurrency: int,
+    dry_run: bool,
+) -> None:
+    """Randomly assign artists to cover each song in a playlist.
+
+    Pass a Spotify playlist URL followed by one or more artist names.
+
+    Example: sonauto-covers artist-cover <URL> "Wilco" "The Smiths" "The Shins"
+    """
+    config = load_config()
+    result = get_playlist_tracks(
+        config.spotify_client_id, config.spotify_client_secret, playlist_url
+    )
+    click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
+    output_path = _build_output_path(output, result.name, "artist-cover", None)
+    jobs = build_artist_cover_jobs(result.tracks, list(artists), output_path)
+
+    if dry_run:
+        for job in jobs:
+            click.echo(f"  {job.output_filename}: {job.prompt}")
+        return
+
+    client = SonautoClient(config.sonauto_api_key)
+    balance = client.get_balance()
+    needed = len(jobs) * CREDITS_PER_SONG
+    click.echo(f"Credits: {balance} available, {needed} needed")
+    if balance < needed:
+        click.echo(f"Warning: insufficient credits ({balance} < {needed})", err=True)
+
+    output_path.mkdir(parents=True, exist_ok=True)
+    results = _run_with_retries(jobs, client, output_path, concurrency, "artist_covers")
+    successes = sum(1 for r in results if r.success)
+    click.echo(f"Done. {successes}/{len(results)} songs generated.")
+
+
 @main.command()
 @click.argument("song")
 @click.argument("original_artist")
@@ -269,13 +317,21 @@ def go(output: str, concurrency: int) -> None:
     mode = inquirer.select(  # pyright: ignore[reportPrivateImportUsage]
         message="Mode:",
         choices=[
-            {"name": "Cover  — one artist covers every song", "value": "cover"},
-            {"name": "Mashup — artists randomly cover each other", "value": "mashup"},
+            {"name": "Cover        — one artist covers every song", "value": "cover"},
+            {
+                "name": "Artist Cover — external artists randomly cover every song",
+                "value": "artist-cover",
+            },
+            {
+                "name": "Mashup       — artists randomly cover each other",
+                "value": "mashup",
+            },
         ],
     ).execute()
 
-    # Step 4: Get artist name (cover only)
+    # Step 4: Get artist name(s)
     artist: str | None = None
+    artist_list: list[str] = []
     if mode == "cover":
         raw: str = inquirer.text(  # pyright: ignore[reportPrivateImportUsage]
             message="Cover artist:",
@@ -283,6 +339,16 @@ def go(output: str, concurrency: int) -> None:
             invalid_message="Artist name cannot be empty.",
         ).execute()
         artist = raw.strip()
+    elif mode == "artist-cover":
+        raw_artists: str = inquirer.text(  # pyright: ignore[reportPrivateImportUsage]
+            message="Artists (comma-separated):",
+            validate=lambda x: len(x.strip()) > 0,
+            invalid_message="Enter at least one artist.",
+        ).execute()
+        artist_list = [a.strip() for a in raw_artists.split(",") if a.strip()]
+        if not artist_list:
+            click.echo("No artists provided. Cancelled.")
+            return
 
     # Step 5: Fetch tracks
     click.echo(f"\nFetching tracks from {selected.name}...")
@@ -339,6 +405,9 @@ def go(output: str, concurrency: int) -> None:
         assert artist is not None
         jobs = build_cover_jobs(included_tracks, artist, output_path)
         m3u_name = "covers"
+    elif mode == "artist-cover":
+        jobs = build_artist_cover_jobs(included_tracks, artist_list, output_path)
+        m3u_name = "artist_covers"
     else:
         jobs = build_mashup_jobs(included_tracks, output_path)
         m3u_name = "mashup"

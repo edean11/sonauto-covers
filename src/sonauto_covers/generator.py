@@ -65,6 +65,39 @@ def build_cover_jobs(
     return jobs
 
 
+def build_artist_cover_jobs(
+    tracks: list[Track], artists: list[str], output_dir: Path
+) -> list[CoverJob]:
+    """Randomly assign external artists to cover each track in the playlist."""
+    if not artists:
+        raise ValueError("Need at least 1 artist")
+    jobs: list[CoverJob] = []
+    for track in tracks:
+        cover_artist = random.choice(artists)
+        original = ", ".join(track.artists)
+        if track.is_instrumental:
+            prompt = (
+                f"A full-length instrumental cover of '{track.name}' originally by "
+                f"{original}, performed in the distinctive style of {cover_artist}"
+            )
+        else:
+            prompt = (
+                f"A full-length cover of '{track.name}' originally by {original}, "
+                f"performed in the distinctive style and voice of {cover_artist}"
+            )
+        filename = sanitize_filename(f"{cover_artist} - {track.name}.mp3")
+        jobs.append(
+            CoverJob(
+                track=track,
+                cover_artist=cover_artist,
+                prompt=prompt,
+                output_filename=filename,
+                is_instrumental=track.is_instrumental,
+            )
+        )
+    return jobs
+
+
 def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
     n = len(tracks)
     if n < 2:
