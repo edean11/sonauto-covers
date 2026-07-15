@@ -81,25 +81,27 @@ def main() -> None:
 
 @main.command()
 @click.argument("playlist_url")
-@click.argument("artist")
+@click.argument("artists", nargs=-1, required=True)
 @click.option("-o", "--output", default="output", help="Output directory")
 @click.option("-c", "--concurrency", default=3, help="Max concurrent generations")
 @click.option("--dry-run", is_flag=True, help="Show prompts without calling API")
 def cover(
     playlist_url: str,
-    artist: str,
+    artists: tuple[str, ...],
     output: str,
     concurrency: int,
     dry_run: bool,
 ) -> None:
-    """One artist covers every song in a playlist."""
+    """One or more artists cover every song in a playlist."""
     config = load_config()
     result = get_playlist_tracks(
         config.spotify_client_id, config.spotify_client_secret, playlist_url
     )
     click.echo(f"Found {len(result.tracks)} tracks in {result.name}")
-    output_path = _build_output_path(output, result.name, "cover", artist)
-    jobs = build_cover_jobs(result.tracks, artist, output_path)
+    artist_label = " & ".join(artists)
+    click.echo(f"Cover artist(s): {artist_label}")
+    output_path = _build_output_path(output, result.name, "cover", artist_label)
+    jobs = build_cover_jobs(result.tracks, list(artists), output_path)
 
     if dry_run:
         for job in jobs:
@@ -274,15 +276,17 @@ def go(output: str, concurrency: int) -> None:
         ],
     ).execute()
 
-    # Step 4: Get artist name (cover only)
-    artist: str | None = None
+    # Step 4: Get artist name(s) (cover only)
+    artists: list[str] | None = None
+    artist_label: str | None = None
     if mode == "cover":
         raw: str = inquirer.text(  # pyright: ignore[reportPrivateImportUsage]
-            message="Cover artist:",
+            message="Cover artist(s) (comma-separated for multiple):",
             validate=lambda x: len(x.strip()) > 0,
             invalid_message="Artist name cannot be empty.",
         ).execute()
-        artist = raw.strip()
+        artists = [a.strip() for a in raw.split(",") if a.strip()]
+        artist_label = " & ".join(artists)
 
     # Step 5: Fetch tracks
     click.echo(f"\nFetching tracks from {selected.name}...")
@@ -334,10 +338,10 @@ def go(output: str, concurrency: int) -> None:
         click.echo("Need at least 2 tracks for mashup mode.", err=True)
         return
 
-    output_path = _build_output_path(output, selected.name, mode, artist)
+    output_path = _build_output_path(output, selected.name, mode, artist_label)
     if mode == "cover":
-        assert artist is not None
-        jobs = build_cover_jobs(included_tracks, artist, output_path)
+        assert artists is not None
+        jobs = build_cover_jobs(included_tracks, artists, output_path)
         m3u_name = "covers"
     else:
         jobs = build_mashup_jobs(included_tracks, output_path)

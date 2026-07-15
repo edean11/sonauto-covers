@@ -23,6 +23,7 @@ class CoverJob:
     prompt: str
     output_filename: str
     is_instrumental: bool = False
+    tags: list[str] | None = None
 
 
 @dataclass
@@ -37,10 +38,13 @@ def sanitize_filename(name: str) -> str:
 
 
 def build_cover_jobs(
-    tracks: list[Track], artist: str, output_dir: Path
+    tracks: list[Track], artists: str | list[str], output_dir: Path
 ) -> list[CoverJob]:
+    if isinstance(artists, str):
+        artists = [artists]
     jobs: list[CoverJob] = []
     for track in tracks:
+        artist = random.choice(artists)
         original = ", ".join(track.artists)
         if track.is_instrumental:
             prompt = (
@@ -60,6 +64,7 @@ def build_cover_jobs(
                 prompt=prompt,
                 output_filename=filename,
                 is_instrumental=track.is_instrumental,
+                tags=[artist],
             )
         )
     return jobs
@@ -104,6 +109,7 @@ def build_mashup_jobs(tracks: list[Track], output_dir: Path) -> list[CoverJob]:
                 prompt=prompt,
                 output_filename=filename,
                 is_instrumental=track.is_instrumental,
+                tags=[cover_artist],
             )
         )
     return jobs
@@ -124,9 +130,32 @@ def _execute_job(
     label: str = "",
     log: Callable[[str], None] = print,
 ) -> JobResult:
+    tags = job.tags
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            task_id = client.generate(job.prompt, instrumental=job.is_instrumental)
+            try:
+                task_id = client.generate(
+                    job.prompt, tags=tags, instrumental=job.is_instrumental
+                )
+            except requests.HTTPError as e:
+                # Unknown artists aren't in the tag vocabulary; the API rejects
+                # them for free with a 422. Fall back to prompt-only steering.
+                if (
+                    tags
+                    and e.response is not None
+                    and e.response.status_code == 422
+                    and "Invalid tags" in e.response.text
+                ):
+                    log(
+                        f"{label}Tag(s) {tags} not in tag vocabulary for "
+                        f"{job.output_filename}; retrying without tags"
+                    )
+                    tags = None
+                    task_id = client.generate(
+                        job.prompt, instrumental=job.is_instrumental
+                    )
+                else:
+                    raise
             status = client.wait_for_completion(task_id)
             if status != "SUCCESS":
                 return JobResult(

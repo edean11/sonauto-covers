@@ -12,12 +12,24 @@ class SonautoClient:
         self.session = requests.Session()
         self.session.headers["Authorization"] = f"Bearer {api_key}"
 
-    def generate(self, prompt: str, *, instrumental: bool = False) -> str:
+    def generate(
+        self,
+        prompt: str,
+        *,
+        tags: list[str] | None = None,
+        instrumental: bool = False,
+    ) -> str:
+        # Leave prompt_strength/style_scale at server defaults; the API allows
+        # at most one of the two above 1.0, and style adherence (the default
+        # winner) is what makes output follow the tags. Tags — not prompt
+        # text — are the reliable style channel, and artist names are valid
+        # tags, so covers pass tags=[cover_artist].
         payload: dict[str, object] = {
             "prompt": prompt,
-            "prompt_strength": 2.0,
             "output_format": "mp3",
         }
+        if tags:
+            payload["tags"] = tags
         if instrumental:
             payload["instrumental"] = True
         resp = self.session.post(
